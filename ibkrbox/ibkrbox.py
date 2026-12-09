@@ -1,14 +1,18 @@
 from datetime import datetime
 import sys
 import argparse
-import pickle
 import pandas as pd
 from ib_async import *
-import platform
 import numpy as np
 import math
 import tempfile
 from pathlib import Path
+
+TREASURY_RATES_URL = (
+    "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+    "daily-treasury-rates.csv/all/{ym}"
+    "?type=daily_treasury_yield_curve&field_tdr_date_value_month={ym}&page&_format=csv"
+)
 
 def get_ib(ip, port, acc=""):
     ib = IB()
@@ -126,48 +130,48 @@ def box_trade(
     return trade
 
 
-def get_rate(expiry, show=True):
+def get_rate(expiry, show=True, cache_dir=None):
     days = (datetime.strptime(expiry, "%Y%m%d") - datetime.now()).days
     # pull rates from treasury
     assert days < 7 * 365
-    dt = datetime.now().strftime("%Y%m%d")
-    tmpf = (
-        Path("/tmp" if platform.system() == "Darwin" else tempfile.gettempdir())
-        / f"{dt}.rates"
-    )
-    try:
-        rates_ = pd.read_pickle(tmpf)
-        rates = list(rates_.iloc[0])[1:11]
-    except:
-        rates = None
-    if not rates:
-        url_ = f'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/{datetime.now().strftime("%Y%m")}?type=daily_treasury_yield_curve&field_tdr_date_value_month={datetime.now().strftime("%Y%m")}&page&_format=csv'
-        # print(url_)
-        rates_ = pd.read_csv(url_)
-        assert list(rates_.columns)[1:11] == [
-            "1 Mo",
-            "2 Mo",
-            "3 Mo",
-            "4 Mo",
-            "6 Mo",
-            "1 Yr",
-            "2 Yr",
-            "3 Yr",
-            "5 Yr",
-            "7 Yr",
-        ], "problem with treasury rates site, pass rate or limit price manually"
-        rates = list(rates_.iloc[0])[1:11]
-        rates_.to_pickle(tmpf)
-    assert rates != None, "problem with rate calculation, pass rate or limit manually"
-    rate = rates[
-        [
-            n
-            for n, i in enumerate(
-                [30, 60, 90, 120, 180, 365 * 1, 365 * 2, 365 * 3, 365 * 5, 365 * 7]
-            )
-            if i > days
-        ][0]
+    # Treasury added the "1.5 Month" (6-week CMT) column in Feb 2025:
+    # https://home.treasury.gov/developer-notice-xml-changes
+    tenors = [
+        (30, "1 Mo"),
+        (45, "1.5 Month"),
+        (60, "2 Mo"),
+        (90, "3 Mo"),
+        (120, "4 Mo"),
+        (180, "6 Mo"),
+        (365 * 1, "1 Yr"),
+        (365 * 2, "2 Yr"),
+        (365 * 3, "3 Yr"),
+        (365 * 5, "5 Yr"),
+        (365 * 7, "7 Yr"),
     ]
+    dt = datetime.now().strftime("%Y%m%d")
+    tmpf = Path(cache_dir or tempfile.gettempdir()) / f"{dt}.rates.csv"
+    try:
+        rates_ = pd.read_csv(tmpf)
+    except Exception:
+        rates_ = None
+    if rates_ is None or rates_.empty:
+        ym = datetime.now().strftime("%Y%m")
+        rates_ = pd.read_csv(TREASURY_RATES_URL.format(ym=ym))
+        assert not rates_.empty and any(
+            c in rates_.columns for _, c in tenors
+        ), "problem with treasury rates site, pass rate or limit price manually"
+        rates_.to_csv(tmpf, index=False)
+    col = next(
+        (
+            c
+            for d, c in tenors
+            if d > days and c in rates_.columns and not pd.isna(rates_.iloc[0][c])
+        ),
+        None,
+    )
+    assert col is not None, "problem with treasury rates site, pass rate or limit price manually"
+    rate = float(rates_.iloc[0][col])
     if show:
         print(f"selected treasury rate: {rate}\n{rates_}")
     return rate

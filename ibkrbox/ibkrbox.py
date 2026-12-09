@@ -3,7 +3,7 @@ import sys
 import argparse
 import pickle
 import pandas as pd
-from ib_insync import *
+from ib_async import *
 import platform
 import numpy as np
 import math
@@ -79,10 +79,18 @@ def box_trade(
     bag = Contract(
         symbol=sym, secType="BAG", exchange=exchange, currency="USD", comboLegs=legs
     )
-    _df = util.df(boxspread)[
-        ["symbol", "strike", "right", "lastTradeDateOrContractMonth"]
-    ]
-    _df.loc[:, "action"] = util.df(bag.comboLegs)["action"]
+    _df = pd.DataFrame(
+        [
+            {
+                "symbol": c.symbol,
+                "strike": c.strike,
+                "right": c.right,
+                "lastTradeDateOrContractMonth": c.lastTradeDateOrContractMonth,
+                "action": leg.action,
+            }
+            for c, leg in zip(boxspread, bag.comboLegs)
+        ]
+    )
     print(f"\nBox Legs:\n{_df}")
     if not short:
         print(
